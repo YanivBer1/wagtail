@@ -1,6 +1,7 @@
 import { Controller } from '@hotwired/stimulus';
 import { DebouncibleFunction, debounce } from '../utils/debounce';
 import { setOptionalInterval } from '../utils/interval';
+import { serializeFormData } from '../utils/serializeFormData';
 
 const DEFAULT_DURATIONS = {
   initial: 2_000,
@@ -39,6 +40,10 @@ export type Durations = typeof DEFAULT_DURATIONS;
  * </form>
  * ```
  */
+interface AutosaveSuccessDetailLike {
+  savedFormData?: string;
+}
+
 export class UnsavedController extends Controller<HTMLFormElement> {
   static values = {
     checkInterval: { default: DEFAULT_DURATIONS.check, type: Number },
@@ -99,38 +104,7 @@ export class UnsavedController extends Controller<HTMLFormElement> {
    * @see https://developer.mozilla.org/en-US/docs/Web/API/File
    */
   get formData() {
-    const exclude = [
-      'csrfmiddlewaretoken',
-      'loaded_revision_id',
-      'loaded_revision_created_at',
-      'next',
-    ];
-    const formData = new FormData(this.element);
-    exclude.forEach((key) => formData.delete(key));
-
-    // Replace File objects with a comparable representation
-    // and remove comment form data as it's handled separately
-    for (const key of [...formData.keys()]) {
-      if (key.startsWith('comments-')) {
-        formData.delete(key);
-      } else if (formData.get(key) instanceof File) {
-        // Use getAll to handle multi-file inputs
-        const files = formData.getAll(key).flatMap((file: File) => [
-          ['name', file.name],
-          ['size', `${file.size}`],
-          ['type', file.type],
-        ]);
-        formData.set(key, new URLSearchParams(files).toString());
-      }
-    }
-
-    // Convert FormData to string for comparison, using URLSearchParams
-    // instead of JSON.stringify() to handle multi-valued fields.
-    return new URLSearchParams(
-      // FormData may contain File objects, but we've converted them above.
-      // https://github.com/microsoft/TypeScript/issues/30584
-      formData as unknown as Record<string, string>,
-    ).toString();
+    return serializeFormData(this.element);
   }
 
   /**
@@ -214,8 +188,22 @@ export class UnsavedController extends Controller<HTMLFormElement> {
   /**
    * Clear the tracking changes values and messages.
    */
-  clear() {
-    this.setInitialFormData();
+  clear(event?: Event) {
+    // After an autosave, compare against the data that request sent, not the
+    // current form: edits made while the request was in flight are not saved
+    // yet, so they must still count as unsaved. See #14936.
+    const savedFormData = (event as CustomEvent<AutosaveSuccessDetailLike>)
+      ?.detail?.savedFormData;
+    if (typeof savedFormData === 'string') {
+      this.initialFormData = savedFormData;
+      this.previousFormData = savedFormData;
+      this.dispatch('watch-edits', {
+        cancelable: false,
+        detail: { initialFormData: savedFormData },
+      });
+    } else {
+      this.setInitialFormData();
+    }
     this.hasEditsValue = false;
     this.hasCommentsValue = false;
     this.forceValue = false;

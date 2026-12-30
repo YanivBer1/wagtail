@@ -3,6 +3,7 @@ import { Controller } from '@hotwired/stimulus';
 import { WAGTAIL_CONFIG } from '../config/wagtailConfig';
 import { DebouncibleFunction, debounce } from '../utils/debounce';
 import { gettext } from '../utils/gettext';
+import { serializeFormData } from '../utils/serializeFormData';
 
 /** Server-provided error codes. */
 export enum ServerErrorCode {
@@ -81,6 +82,12 @@ export interface AutosaveSuccessDetail {
   response: AutosaveSuccessResponse;
   data: AutosaveSuccessResponse;
   timestamp: Date;
+  /**
+   * The form data sent by this autosave request, serialized like
+   * UnsavedController does, so unsaved-change tracking can compare against
+   * what was actually saved. See #14936.
+   */
+  savedFormData?: string;
 }
 
 /** The `detail` data for a `w-autosave:deactivated` event. */
@@ -190,6 +197,13 @@ export class AutosaveController extends Controller<
    * other unintended consequences.
    */
   submitPromise: Promise<void> | null = null;
+  /**
+   * The form data of the autosave request being sent or last sent,
+   * serialized for comparison with the current form. See #14936.
+   */
+  submittedFormData?: string;
+  /** Whether the last autosave request completed successfully. See #14936. */
+  lastSaveSucceeded = false;
 
   initialize(): void {
     this.submit = this.submit.bind(this);
@@ -209,10 +223,12 @@ export class AutosaveController extends Controller<
       return;
     }
     const formData = new FormData(this.element);
+    this.submittedFormData = serializeFormData(this.element);
     if (this.revisionIdValue) {
       formData.set('overwrite_revision_id', `${this.revisionIdValue}`);
     }
 
+    this.lastSaveSucceeded = false;
     this.submitPromise = this.submit(
       this.dispatch('save', {
         cancelable: true,
@@ -224,6 +240,16 @@ export class AutosaveController extends Controller<
         // The latest trigger event is the same one that just finished saving,
         // so we can reset it and not trigger another save.
         this.lastTriggerEvent = undefined;
+        // ...unless the form changed while the request was in flight and the
+        // change was not reported through a new trigger event yet. See #14936.
+        if (
+          this.lastSaveSucceeded &&
+          this.submittedFormData !== undefined &&
+          serializeFormData(this.element as HTMLFormElement) !==
+            this.submittedFormData
+        ) {
+          this.save(event);
+        }
       } else {
         // Another save was triggered while this one was still running, so we
         // should trigger another save to ensure the latest data is saved.
@@ -297,6 +323,7 @@ export class AutosaveController extends Controller<
       }
 
       this.clearRetries();
+      this.lastSaveSucceeded = true;
 
       // Ensure any UI updates have finished before dispatching the success event
       // and return a promise that only resolves after the event is dispatched.
@@ -308,6 +335,7 @@ export class AutosaveController extends Controller<
               response,
               data: response,
               trigger: event,
+              savedFormData: this.submittedFormData,
             },
           });
           resolve();

@@ -588,6 +588,48 @@ describe('UnsavedController', () => {
     });
   });
 
+  describe('clearing after an autosave (#14936)', () => {
+    it('keeps edits made while the autosave request was in flight as unsaved', async () => {
+      await setup();
+      const form = document.querySelector('form');
+      const input = document.getElementById('name');
+
+      await jest.runOnlyPendingTimersAsync();
+      await jest.runOnlyPendingTimersAsync();
+
+      // Baseline: the form as it was sent by the autosave request.
+      const sent = new URLSearchParams([['name', 'John']]).toString();
+
+      // The user edits the form while the request is in flight.
+      input.value = 'Changed while saving';
+
+      form.dispatchEvent(
+        new CustomEvent('w-autosave:success', {
+          bubbles: true,
+          detail: { savedFormData: sent },
+        }),
+      );
+      form.setAttribute('data-action', '');
+      const controller = application.getControllerForElementAndIdentifier(
+        form,
+        'w-unsaved',
+      );
+      controller.clear(
+        new CustomEvent('w-autosave:success', {
+          detail: { savedFormData: sent },
+        }),
+      );
+
+      await jest.runOnlyPendingTimersAsync();
+      await jest.runOnlyPendingTimersAsync();
+      await jest.runOnlyPendingTimersAsync();
+
+      expect(form.getAttribute('data-w-unsaved-has-edits-value')).toEqual(
+        'true',
+      );
+    });
+  });
+
   describe('clearing tracked changes and messages', () => {
     it('should allow clearing via events', async () => {
       await setup();

@@ -163,6 +163,46 @@ describe('AutosaveController', () => {
       );
     });
 
+    it('saves again when the form changed during the request without a new trigger (#14936)', async () => {
+      const form = await setup();
+      fetch.mockResponseSuccessJSON(
+        JSON.stringify({ success: true, pk: 123, revision_id: 456 }),
+      );
+      fetch.mockResponseSuccessJSON(
+        JSON.stringify({ success: true, pk: 123, revision_id: 457 }),
+      );
+
+      dispatchUnsaved(form);
+      jest.advanceTimersByTime(500);
+
+      // The user keeps typing while the request is in flight, but the
+      // unsaved-changes check has not reported it yet.
+      form.querySelector('input[name="title"]').value = 'Autosave title edited';
+
+      await jest.advanceTimersByTimeAsync(0);
+      await jest.advanceTimersByTimeAsync(500);
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(fetch).toHaveBeenCalledTimes(2);
+      const [, init] = fetch.mock.calls[1];
+      expect(Array.from(init.body.entries())).toEqual(
+        expect.arrayContaining([['title', 'Autosave title edited']]),
+      );
+    });
+
+    it('does not save again when nothing changed during the request (#14936)', async () => {
+      const form = await setup();
+      fetch.mockResponseSuccessJSON(
+        JSON.stringify({ success: true, pk: 123, revision_id: 456 }),
+      );
+
+      await dispatchUnsaved(form);
+      await jest.advanceTimersByTimeAsync(500);
+      await jest.advanceTimersByTimeAsync(1000);
+
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('does not submit when an existing (non-first) request has not completed', async () => {
       const form = await setup();
       expect(form.getAttribute('data-w-autosave-revision-id-value')).toBeNull();
